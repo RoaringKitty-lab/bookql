@@ -1,0 +1,114 @@
+# This file is a GitHub Actions workflow: a recipe GitHub runs on its VMs.
+# You do not SSH anywhere. GitHub clones the repo and runs the `jobs` below.
+#
+# When it runs:
+#   pull request          → job `test` only
+#   push to main          → test, then `build`, then `deploy-staging`
+#   Run workflow (button) → job `deploy-prod` only (same git SHA, no rebuild)
+name: deploy
+
+# Triggers: which GitHub events start this file.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Lets you click "Run workflow" in the Actions tab (used for prod).
+  workflow_dispatch:
+
+# What this run is allowed to do in GitHub.
+permissions:
+  contents: read
+  # Lets the job mint a short-lived GitHub identity token.
+  # GCP will trust that token later (Workload Identity). No JSON key in secrets.
+  id-token: write
+
+# Shared constants for every job. IMAGE is the Artifact Registry path without a tag.
+env:
+  IMAGE: asia-south1-docker.pkg.dev/bookql/bookql/bookql
+  GCP_REGION: asia-south1
+  GCP_PROJECT: bookql
+
+jobs:
+  # Unit tests. Same as `cargo test` on your laptop.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test
+
+  # Build the Docker image once and push it. Tag = git commit SHA.
+  # Staging and prod must use this tag. Do not rebuild for prod.
+  build:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    # Pass the full image name (path:sha) to the next job.
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      # Log into GCP as the GitHub job. vars.* are set in the GitHub repo settings
+      # (Actions → Variables) after we create Workload Identity. Empty until then.
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+      # Tell Docker to use gcloud to push to asia-south1-docker.pkg.dev.
+      - run: gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
+      - uses: docker/setup-buildx-action@v3
+      - id: meta
+        run: echo "image=${IMAGE}:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      # linux/amd64 = what Autopilot runs. Your Mac is arm64; CI is already amd64.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.image }}
+          platforms: linux/amd64
+
+  # Put that image on the staging cluster (today named `bookql`).
+  deploy-staging:
+    needs: build
+    runs-on: ubuntu-latest
+    # GitHub Environment: a named bucket of rules (approvals, wait timers).
+    # Create `staging` under Settings → Environments. Can stay auto-approve.
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+      # Writes a kubeconfig so `kubectl` talks to this one cluster.
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: bookql
+          location: asia-south1
+          project_id: bookql
+      - run: |
+          kubectl apply -f k8s/
+          kubectl set image deploy/bookql bookql=${{ needs.build.outputs.image }}
+          kubectl rollout status deploy/bookql
+
+  # Same YAML, same image SHA, different cluster. Only from the Actions "Run workflow" button.
+  # `environment: production` should require a reviewer in GitHub before this job starts.
+  deploy-prod:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.WIF_SA }}
+      - uses: google-github-actions/get-gke-credentials@v2
+        with:
+          cluster_name: bookql-prod
+          location: asia-south1
+          project_id: bookql
+      - run: |
+          kubectl apply -f k8s/
+          kubectl set image deploy/bookql bookql=${IMAGE}:${GITHUB_SHA}
+          kubectl rollout status deploy/bookql
