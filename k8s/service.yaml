@@ -1,0 +1,25 @@
+# Service = a stable front door for Pods.
+# Pods get new IPs when they restart. This object keeps one name and one IP.
+# It does not run the app. The Deployment does that.
+apiVersion: v1
+kind: Service
+metadata:
+  name: bookql
+  labels:
+    app: bookql
+spec:
+  # Ask GCP for a public IP. Traffic to that IP is split across Ready Pods (TCP, not HTTP).
+  # ClusterIP would stay inside the cluster only.
+  type: LoadBalancer
+  # Pick Pods whose labels match. Same label the Deployment sets: app: bookql.
+  selector:
+    app: bookql
+  ports:
+    # Name of THIS mapping on the Service (for humans / Ingress). Does not set 8080.
+    - name: http
+      # Outside port. Browser hits http://EXTERNAL-IP (port 80 implied).
+      port: 80
+      # Inside port on the Pod. "http" is the name from deployment.yaml
+      # (containerPort: 8080). Kubernetes looks that name up. You could write 8080 here instead.
+      # Packets: EXTERNAL-IP:80 -> Pod-IP:8080.
+      targetPort: http

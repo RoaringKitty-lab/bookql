@@ -1,0 +1,73 @@
+# Deployment = keep N copies of the app running.
+# It creates Pods from `template`, replaces crashed ones, and rolls out new images.
+# It does not give you a public IP. The Service does that.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bookql
+  labels:
+    app: bookql
+spec:
+  # How many Pods to keep. The Service splits TCP connections across the Ready ones.
+  replicas: 2
+  # Which Pods this Deployment owns. Must match the labels on the template below.
+  selector:
+    matchLabels:
+      app: bookql
+  # Recipe for one Pod. Kubernetes makes `replicas` of this.
+  template:
+    metadata:
+      # The Service selector looks for this same label.
+      labels:
+        app: bookql
+    spec:
+      # After SIGTERM (kubectl delete, rolling update), wait this long for in-flight
+      # requests. Matches shutdown_signal() in main.rs (default was also 30s).
+      terminationGracePeriodSeconds: 30
+      # Apply to every container in the Pod. 65532 is the user in the Dockerfile.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bookql
+          # Private Artifact Registry image (not a public Docker Hub URL).
+          # Project / repo / image / tag: bookql / bookql / bookql / v1
+          image: asia-south1-docker.pkg.dev/bookql/bookql/bookql:v1
+          ports:
+            # Name "http" is what service.yaml targetPort looks up.
+            # containerPort must be a number. PORT below must be a quoted string.
+            # Kubernetes rejects *APP_PORT on env.value (int is not a string).
+            - name: http
+              containerPort: 8080
+          env:
+            # main.rs reads PORT. Quotes make this a string. Keep the number equal to containerPort.
+            - name: PORT
+              value: "8080"
+          # Autopilot bills `requests` and uses them to size machines.
+          # `limits` is a cap so one Pod cannot eat the node.
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          # Ready = allow Service traffic. Fail this and the LoadBalancer skips this Pod.
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          # Live = process is sane. Fail this and Kubernetes restarts the container.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
