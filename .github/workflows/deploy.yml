@@ -110,5 +110,5 @@ jobs:
           project_id: bookql
       - run: |
           kubectl apply -f k8s/
-          kubectl set image deploy/bookql bookql=${IMAGE}:${GITHUB_SHA}
+          kubectl set image deploy/bookql bookql=${{ env.IMAGE }}:${{ github.sha }}
           kubectl rollout status deploy/bookql

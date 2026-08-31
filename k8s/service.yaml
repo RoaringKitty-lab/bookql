@@ -1,6 +1,7 @@
 # Service = a stable front door for Pods.
 # Pods get new IPs when they restart. This object keeps one name and one IP.
 # It does not run the app. The Deployment does that.
+# Same file for staging cluster `bookql` and prod cluster `bookql-prod`.
 apiVersion: v1
 kind: Service
 metadata:

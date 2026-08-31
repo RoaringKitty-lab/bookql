@@ -1,6 +1,8 @@
 # Deployment = keep N copies of the app running.
 # It creates Pods from `template`, replaces crashed ones, and rolls out new images.
 # It does not give you a public IP. The Service does that.
+# Same file for staging and prod. Which cluster you hit is kubectl context /
+# the GitHub job (cluster_name), not a second YAML file.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
